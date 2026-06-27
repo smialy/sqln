@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  static:
+    runs-on: docker
+    container:
+      # catthehacker act images ship node/git/curl, which the runner needs
+      # to execute `uses:` actions inside the job container.
+      image: ghcr.io/catthehacker/ubuntu:act-latest
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v4
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install dependencies
+        run: uv sync --dev
+      - name: Lint (ruff check + format)
+        run: |
+          uv run ruff check src/sqln tests
+          uv run ruff format --check src/sqln tests
+      - name: Type check (mypy)
+        run: uv run mypy src/sqln tests
+
+  test:
+    runs-on: docker
+    container:
+      image: ghcr.io/catthehacker/ubuntu:act-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      # Podman-based runner: job + services share the same pod network
+      # namespace, so services are reachable on localhost (not via an alias).
+      PSQL_TEST_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v4
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install dependencies
+        run: uv sync --dev
+      - name: Wait for postgres
+        run: |
+          echo "-- waiting for postgres on localhost:5432 --"
+          deadline=$((SECONDS + 120))  # generous: first run may pull the image
+          until (echo > /dev/tcp/localhost/5432) 2>/dev/null; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "Timed out waiting for postgres service"
+              echo "listening sockets:"; ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null || true
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "postgres is accepting connections"
+      - name: Test (all backends) with coverage gate
+        run: >
+          uv run pytest --db=all
+          --cov=sqln --cov-report=term-missing
+          --cov-fail-under=80
