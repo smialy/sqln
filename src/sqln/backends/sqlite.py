@@ -27,33 +27,6 @@ from ..queries.enums import DialectType, ParamsStyle
 from .sqlite_pool import SqlitePool
 
 
-# Transient sqlite errors typical for slow/attribute-caching filesystems
-# (e.g. 9p/virtiofs virtual mounts): right after file creation or schema
-# changes, stat() may return stale metadata, so sqlite rejects a perfectly
-# valid file ("file is not a database"); a short retry resolves it.
-_TRANSIENT_MESSAGES = (
-    "file is not a database",
-    "database is locked",
-    "database disk image is malformed",
-    "disk i/o error",
-)
-
-
-async def _retry_transient[
-    T,
-](run: t.Callable[[], t.Awaitable[T]], attempts: int = 6, delay: float = 0.25) -> T:
-    for attempt in range(1, attempts + 1):
-        try:
-            return await run()
-        except Exception as ex:
-            message = str(ex).lower()
-            if attempt == attempts or not any(m in message for m in _TRANSIENT_MESSAGES):
-                raise
-            await asyncio.sleep(delay)
-    # the last iteration always raises; keep mypy aware this line is unreachable
-    raise AssertionError("unreachable")
-
-
 async def create_engine(dsn: str, timeout: int = 8, **pragmas: str | int) -> "Engine":
     """
     :param dsn: path to the database file
@@ -326,7 +299,7 @@ class SqliteConnection(IConnection):
         try:
             # aiosqlite has no per-query timeout; asyncio.timeout(None) is a no-op
             async with asyncio.timeout(timeout):
-                await _retry_transient(lambda: self._execute_one(sql_str, args_list))
+                await self._execute_one(sql_str, args_list)
         except TimeoutError as ex:
             raise OperationalError(f"Query timed out after {timeout!r} s") from ex
         except Exception as ex:
@@ -346,9 +319,7 @@ class SqliteConnection(IConnection):
         sql_str, _ = _prepare_query(sql, [])
         try:
             async with asyncio.timeout(timeout):
-                await _retry_transient(
-                    lambda: self._connection.executemany(sql_str, values)  # type: ignore[union-attr]
-                )
+                await self._connection.executemany(sql_str, values)  # type: ignore[union-attr]
         except TimeoutError as ex:
             raise OperationalError(f"Query timed out after {timeout!r} s") from ex
         except Exception as ex:
@@ -366,7 +337,7 @@ class SqliteConnection(IConnection):
         sql_str, args_list = _prepare_query(sql, args)
         try:
             async with asyncio.timeout(timeout):
-                cursor = await _retry_transient(lambda: self._cursor(sql_str, args_list))
+                cursor = await self._cursor(sql_str, args_list)
                 return await cursor.fetchone()
         except TimeoutError as ex:
             raise OperationalError(f"Query timed out after {timeout!r} s") from ex
@@ -385,7 +356,7 @@ class SqliteConnection(IConnection):
         sql_str, args_list = _prepare_query(sql, args)
         try:
             async with asyncio.timeout(timeout):
-                cursor = await _retry_transient(lambda: self._cursor(sql_str, args_list))
+                cursor = await self._cursor(sql_str, args_list)
                 row = await cursor.fetchone()
             return row[0] if row and len(row) > 0 else None
         except TimeoutError as ex:
@@ -404,7 +375,7 @@ class SqliteConnection(IConnection):
         sql_str, args_list = _prepare_query(sql, args)
         try:
             async with asyncio.timeout(timeout):
-                cursor = await _retry_transient(lambda: self._cursor(sql_str, args_list))
+                cursor = await self._cursor(sql_str, args_list)
                 return list(await cursor.fetchall())
         except TimeoutError as ex:
             raise OperationalError(f"Query timed out after {timeout!r} s") from ex
