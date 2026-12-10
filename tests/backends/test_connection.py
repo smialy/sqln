@@ -34,6 +34,37 @@ async def test_execute_multiple_query_rejected(connection: t.Any, dbs: str) -> N
         assert amount == 4
 
 
+async def test_execute_script(connection: t.Any) -> None:
+    script = (
+        "CREATE TABLE script_test (value TEXT);"
+        "INSERT INTO script_test VALUES ('semi;colon');"
+        "INSERT INTO script_test VALUES ('second')"
+    )
+    await connection.execute_script(script)
+    rows = await connection.fetch_all("SELECT value FROM script_test ORDER BY value")
+    assert [row["value"] for row in rows] == ["second", "semi;colon"]
+    await connection.execute("DROP TABLE script_test")
+
+
+async def test_execute_script_translates_errors(connection: t.Any) -> None:
+    with pytest.raises(errors.DatabaseError):
+        await connection.execute_script("INVALID SQL;")
+
+
+async def test_postgres_execute_script_uses_simple_query_protocol() -> None:
+    from sqln.backends.psql import PsqlConnection
+
+    class RawConnection:
+        async def execute(self, sql: str, *args: t.Any, **kwargs: t.Any) -> None:
+            self.call = (sql, args, kwargs)
+
+    raw = RawConnection()
+    conn = PsqlConnection(raw)
+    script = "CREATE TABLE one (id INT); CREATE TABLE two (id INT);"
+    await conn.execute_script(script, timeout=2)
+    assert raw.call == (script, (), {"timeout": 2})
+
+
 async def test_manual_query_timeout(engine: t.Any, dbs: str) -> None:
     """The manual per-query deadline fires well before the 8 s busy_timeout."""
     if dbs != "sqlite":
@@ -135,16 +166,14 @@ async def test_transaction_context(connection: t.Any, P: t.Callable[[int], str])
 
 
 async def test_transaction_context_error(connection: t.Any, P: t.Callable[[int], str]) -> None:
-    try:
+    with pytest.raises(RuntimeError, match="Buu"):
         async with connection.transaction():
             await connection.execute(
                 f"INSERT INTO tests (id, name) VALUES ({P(1)}, {P(2)})", [3, "test3"]
             )
             amount = await connection.fetch_col("SELECT COUNT(1) FROM tests")
             assert amount == 3
-            raise Exception("Buu")
-    except Exception:
-        pass
+            raise RuntimeError("Buu")
     amount = await connection.fetch_col("SELECT COUNT(1) FROM tests")
     assert amount == 2
 

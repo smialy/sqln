@@ -5,6 +5,7 @@ import contextlib as cl
 import functools as ft
 import os
 import sqlite3
+import types
 import typing as t
 import uuid
 
@@ -27,12 +28,11 @@ from ..queries.enums import DialectType, ParamsStyle
 from .sqlite_pool import SqlitePool
 
 
-async def create_engine(dsn: str, timeout: int = 8, **pragmas: str | int) -> "Engine":
+async def create_engine(dsn: str, timeout: int = 8, **pragmas: str | int) -> Engine:
     """
     :param dsn: path to the database file
     :param timeout: busy timeout in seconds
-    :param pragmas: pragma overrides, flat (e.g. ``journal_mode="DELETE"``
-        for network/9p mounts, where WAL shared memory is unavailable)
+    :param pragmas: connection PRAGMA overrides (journal mode is always WAL)
     """
     pool = SqlitePool(ft.partial(create_connection, dsn, timeout=timeout, pragmas=pragmas or None))
     return Engine(pool)
@@ -106,7 +106,7 @@ def _build_pragma_sql(key: str, value: str | int) -> str:
     return f"PRAGMA {key} = {str(value).upper()}"
 
 
-def _create_file(dsn: str, journal_mode: str) -> None:
+def _create_file(dsn: str) -> None:
     """
     Initialize a *new* database file synchronously (header + journal
     mode) before async connections touch it.
@@ -122,7 +122,7 @@ def _create_file(dsn: str, journal_mode: str) -> None:
         return
     try:
         with sqlite3.connect(dsn, timeout=8, isolation_level=None) as con:
-            con.execute(f"PRAGMA journal_mode = {journal_mode}")
+            con.execute("PRAGMA journal_mode = WAL")
             # materialize the database header (a bare file is 0 bytes and
             # stays "not a database" until a page is written)
             con.execute("PRAGMA user_version = 1")
@@ -138,14 +138,6 @@ def _create_file(dsn: str, journal_mode: str) -> None:
 async def create_connection(
     dsn: str, *, timeout: int = 8, pragmas: dict[str, str | int] | None = None
 ) -> SqliteConnection:
-    _create_file(
-        dsn,
-        _build_pragma_sql(
-            "journal_mode",
-            (pragmas or {}).get("journal_mode", "WAL"),
-        ).split("= ", 1)[1],
-    )
-    connection = await aiosqlite.connect(dsn, timeout=timeout, isolation_level=None)
     schema: dict[str, str | int] = {
         "journal_size_limit": 16384,
         "foreign_keys": "ON",
@@ -155,16 +147,20 @@ async def create_connection(
         "busy_timeout": 8000,
     }
     if pragmas:
-        # caller overrides (e.g. journal_mode=DELETE on network/9p mounts,
-        # where WAL shared memory is unavailable)
-        unknown = set(pragmas) - set(schema)
+        unknown = set(pragmas) - (set(schema) - {"journal_mode"})
         if unknown:
             raise ValueError(f"Unknown sqlite pragma(s): {sorted(unknown)}")
         schema.update(pragmas)
-    for key, value in schema.items():
-        await connection.execute(_build_pragma_sql(key, value))
-    connection.row_factory = sqlite3.Row
-    return SqliteConnection(connection, timeout=timeout)
+    _create_file(dsn)
+    connection = await aiosqlite.connect(dsn, timeout=timeout, isolation_level=None)
+    try:
+        for key, value in schema.items():
+            await connection.execute(_build_pragma_sql(key, value))
+        connection.row_factory = sqlite3.Row
+        return SqliteConnection(connection, timeout=timeout)
+    except BaseException:
+        await connection.close()
+        raise
 
 
 _exceptions_mapping: dict[type[Exception], type[DatabaseError]] = {
@@ -292,8 +288,7 @@ class SqliteConnection(IConnection):
         **kw: t.Any,
     ) -> None:
         """
-        Execute a single SQL statement (multi-statement SQL is rejected;
-        use one ``execute()`` per statement, e.g. via the migration runner).
+        Execute a single SQL statement (use ``execute_script`` for scripts).
         """
         sql_str, args_list = _prepare_query(sql, args)
         try:
@@ -302,6 +297,21 @@ class SqliteConnection(IConnection):
                 await self._execute_one(sql_str, args_list)
         except TimeoutError as ex:
             raise OperationalError(f"Query timed out after {timeout!r} s") from ex
+        except Exception as ex:
+            _handle_exception(ex)
+
+    async def execute_script(self, sql: str, *, timeout: float | None = None) -> None:
+        """Run a SQL script with aiosqlite's executescript().
+
+        SQLite commits any pending transaction before running a script.
+        Scripts do not accept bound parameters.
+        """
+        try:
+            async with asyncio.timeout(timeout):
+                cursor = await self._check_open().executescript(sql)
+                await cursor.close()
+        except TimeoutError as ex:
+            raise OperationalError(f"Script timed out after {timeout!r} s") from ex
         except Exception as ex:
             _handle_exception(ex)
 
@@ -403,8 +413,8 @@ class SqliteConnection(IConnection):
     def transaction(  # type: ignore[override]
         self,
         isolation: t.Any = None,
-        readonly: bool = False,  # noqa: ARG002 (sqlite: not supported)
-        deferrable: bool = False,  # noqa: ARG002
+        readonly: bool = False,
+        deferrable: bool = False,
     ) -> Transaction:
         """
         Create a new transaction (nested transactions use savepoints).
@@ -465,7 +475,7 @@ class Cursor:
         with cl.suppress(Exception):
             await self._cursor.close()
 
-    async def fetch(self, size: int = 1000, timeout: float | None = None) -> list:  # noqa: ARG002
+    async def fetch(self, size: int = 1000, timeout: float | None = None) -> list:
         rows = []
         for _ in range(size):
             try:
@@ -474,13 +484,13 @@ class Cursor:
                 break
         return rows
 
-    async def fetch_one(self, timeout: float | None = None) -> t.Any:  # noqa: ARG002
+    async def fetch_one(self, timeout: float | None = None) -> t.Any:
         try:
             return await self.anext()
         except StopAsyncIteration:
             return None
 
-    async def forward(self, size: int, timeout: float | None = None) -> t.Any:  # noqa: ARG002, RUF029
+    async def forward(self, size: int, timeout: float | None = None) -> t.Any:
         raise NotSupportedError("Cursor.forward() is not supported by aiosqlite")
 
 
@@ -546,7 +556,7 @@ class Transaction:
         else:
             await self._conn().execute("ROLLBACK")
 
-    async def __aenter__(self) -> Transaction:
+    async def __aenter__(self) -> t.Self:
         await self.start()
         return self
 
@@ -554,7 +564,7 @@ class Transaction:
         self,
         exc_type: type[BaseException] | None,
         exc: BaseException | None,
-        traceback: t.Any,
+        traceback: types.TracebackType | None,
     ) -> None:
         if exc_type is not None:
             await self.rollback()

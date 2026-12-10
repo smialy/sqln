@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import typing as t
-
 import dataclasses as dc
+import typing as t
 
 import pytest
 

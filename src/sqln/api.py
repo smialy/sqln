@@ -23,6 +23,8 @@ class IConnection(t.Protocol):
         **kw: t.Any,
     ) -> None: ...
 
+    async def execute_script(self, sql: str, *, timeout: float | None = None) -> None: ...
+
     async def execute_many(
         self,
         sql: TSql,
@@ -114,6 +116,8 @@ class IClient(t.Protocol):
     def session(self) -> cl.AbstractAsyncContextManager[ISession]: ...
 
     async def execute(self, query: TSql, args: TArgs = None) -> t.Any: ...
+
+    async def execute_script(self, sql: str, *, timeout: float | None = None) -> None: ...
 
     async def fetch_all[T](
         self,

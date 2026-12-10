@@ -47,6 +47,11 @@ class Client(IClient):
         async with self._engine.acquire() as conn:
             await conn.execute(query, args)
 
+    async def execute_script(self, sql: str, *, timeout: float | None = None) -> None:
+        """Run a parameterless SQL script on one acquired connection."""
+        async with self._engine.acquire() as conn:
+            await conn.execute_script(sql, timeout=timeout)
+
     async def fetch_all[T](
         self,
         query: TSql,

@@ -8,6 +8,7 @@ import typing as t
 
 import pytest
 
+from sqln import errors
 from sqln.backends.sqlite import SqliteConnection, create_connection
 from sqln.backends.sqlite_pool import SqlitePool
 
@@ -36,10 +37,9 @@ async def test_sequential_acquires_reuse_one_connection() -> None:
 async def test_concurrent_acquires_create_separate_connections() -> None:
     pool = SqlitePool(_factory(), maxsize=3)
 
-    async with pool.acquire() as conn1:
-        async with pool.acquire() as conn2:
-            assert conn1 is not conn2
-            assert len(pool) == 2
+    async with pool.acquire() as conn1, pool.acquire() as conn2:
+        assert conn1 is not conn2
+        assert len(pool) == 2
 
     async with pool.acquire() as conn3:
         assert conn3 in (conn1, conn2)
@@ -128,12 +128,11 @@ async def test_pooled_connections_are_functional() -> None:
 async def test_concurrent_holders_have_isolated_connections() -> None:
     pool = SqlitePool(_factory(), maxsize=2)
 
-    async with pool.acquire() as conn1:
-        async with pool.acquire() as conn2:
-            assert conn1 is not conn2
-            # In-memory DBs are per-connection: each holder sees only its own data
-            await conn1.execute("CREATE TABLE a (id INTEGER)")
-            with pytest.raises(Exception):
-                await conn2.execute("SELECT * FROM a")
+    async with pool.acquire() as conn1, pool.acquire() as conn2:
+        assert conn1 is not conn2
+        # In-memory DBs are per-connection: each holder sees only its own data
+        await conn1.execute("CREATE TABLE a (id INTEGER)")
+        with pytest.raises(errors.OperationalError):
+            await conn2.execute("SELECT * FROM a")
 
     await pool.close()

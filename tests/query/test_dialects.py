@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 from sqln.queries import (
-    Query,
-    Schema,
     DialectContext,
     DialectType,
     ParamsStyle,
+    Query,
+    Schema,
 )
 
 select = Query.select

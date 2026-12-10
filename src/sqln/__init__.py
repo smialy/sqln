@@ -1,4 +1,13 @@
-from .api import IClient, IConnection, ICursor, IEngine, ITransaction, TArgs, TSql
+from .api import (
+    IClient,
+    IConnection,
+    ICursor,
+    IEngine,
+    ISql,
+    ITransaction,
+    TArgs,
+    TSql,
+)
 from .client import Client, create_client
 from .queries import (
     DialectContext,
@@ -20,8 +29,8 @@ __all__ = [
     "IConnection",
     "ICursor",
     "IEngine",
-    "ITransaction",
     "ISql",
+    "ITransaction",
     "ParamsStyle",
     "Q",
     "Query",

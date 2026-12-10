@@ -17,7 +17,7 @@ class User:
     class SqlMeta:
         table = "users"
         primary_key = "uid"
-        indexes = [Index(["name", "active"], unique=True, method="btree")]
+        indexes: t.ClassVar[list[Index]] = [Index(["name", "active"], unique=True, method="btree")]
 
 
 def test_without_annotated_basic() -> None:

@@ -24,13 +24,15 @@ def test_create_table() -> None:
         .column(users.is_active, Boolean(), default=True)
     )
     assert query.to_sql() == (
-        'CREATE TABLE "users" ('
-        '"id" INTEGER PRIMARY KEY, '
-        "\"name\" TEXT NOT NULL DEFAULT '', "
-        '"email" TEXT UNIQUE, '
-        '"age" INTEGER DEFAULT 0, '
-        '"is_active" BOOLEAN DEFAULT TRUE'
-        ");",
+        (
+            'CREATE TABLE "users" ('
+            '"id" INTEGER PRIMARY KEY, '
+            "\"name\" TEXT NOT NULL DEFAULT '', "
+            '"email" TEXT UNIQUE, '
+            '"age" INTEGER DEFAULT 0, '
+            '"is_active" BOOLEAN DEFAULT TRUE'
+            ");"
+        ),
         (),
     )
 
@@ -45,13 +47,15 @@ def test_create_table_with_unique() -> None:
         .unique(users.role, users.id)
     )
     assert query.to_sql() == (
-        'CREATE TABLE "users" ('
-        '"id" INTEGER, '
-        '"email" TEXT, '
-        '"role" INTEGER, '
-        'CONSTRAINT "users_email_unique" UNIQUE ("email"), '
-        'CONSTRAINT "users_role_id_uniq" UNIQUE ("role", "id")'
-        ");",
+        (
+            'CREATE TABLE "users" ('
+            '"id" INTEGER, '
+            '"email" TEXT, '
+            '"role" INTEGER, '
+            'CONSTRAINT "users_email_unique" UNIQUE ("email"), '
+            'CONSTRAINT "users_role_id_uniq" UNIQUE ("role", "id")'
+            ");"
+        ),
         (),
     )
 
@@ -98,13 +102,15 @@ def test_create_table_native() -> None:
         .column("is_active", Boolean(), default=True)
     )
     assert query.to_sql() == (
-        'CREATE TABLE IF NOT EXISTS "users" ('
-        '"id" INTEGER PRIMARY KEY, '
-        "\"name\" TEXT NOT NULL DEFAULT '', "
-        '"email" TEXT UNIQUE, '
-        '"age" INTEGER DEFAULT 0, '
-        '"is_active" BOOLEAN DEFAULT TRUE'
-        ");",
+        (
+            'CREATE TABLE IF NOT EXISTS "users" ('
+            '"id" INTEGER PRIMARY KEY, '
+            "\"name\" TEXT NOT NULL DEFAULT '', "
+            '"email" TEXT UNIQUE, '
+            '"age" INTEGER DEFAULT 0, '
+            '"is_active" BOOLEAN DEFAULT TRUE'
+            ");"
+        ),
         (),
     )
 

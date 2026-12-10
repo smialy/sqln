@@ -1,14 +1,14 @@
 # SQLN - Python SQL Query Builder
 
-SQLN is a Python library for building SQL queries programmatically with a fluent API. It supports multiple SQL dialects and provides type-safe query construction.
+SQLN is a Python library for building SQL queries programmatically with a fluent API. It supports multiple SQL dialects and parameterized query construction.
 
 ## Features
 
 - Fluent API for building SELECT, INSERT, UPDATE, DELETE queries
 - Support for multiple SQL dialects (PostgreSQL, SQLite, basic SQL)
-- Type-safe query construction
+- Fluent query construction
 - Automatic parameter binding
-- Comprehensive DDL support (CREATE TABLE, DROP TABLE)
+- Basic DDL support (CREATE TABLE, DROP TABLE, CREATE INDEX)
 - Dataclass-based ORM models
 
 ## Installation
@@ -32,6 +32,26 @@ sql, params = query.to_sql()
 print(sql)  # SELECT "public"."users".* FROM "public"."users" WHERE "public"."users"."age" > ? LIMIT ?
 print(params)  # (18, 10)
 ```
+
+## Running SQL scripts
+
+Use `execute_script(sql)` on a client or an acquired connection when a script
+contains multiple statements (for example, a schema migration). Unlike
+`execute()`, scripts do not accept bound parameters:
+
+```python
+from sqln import create_client
+
+client = await create_client("sqlite", "app.db")
+try:
+    await client.execute_script("CREATE TABLE a (id INT); CREATE TABLE b (id INT);")
+finally:
+    await client.close()
+```
+
+SQLite uses `aiosqlite.executescript()` (which commits any pending transaction
+before running); PostgreSQL uses asyncpg's parameterless simple-query `execute()`.
+Do not use scripts for untrusted or parameterized input.
 
 ## Query Building
 
@@ -72,7 +92,7 @@ query = (Query.select(users, orders)
 ### INSERT Queries
 
 ```python
-from sqln.queries import Query
+from sqln.queries import Query, Schema
 
 users = Schema().users
 
@@ -88,7 +108,7 @@ query = Query.insert(users).values(name="John", age=30).returning(users.id)
 ### UPDATE Queries
 
 ```python
-from sqln.queries import Query
+from sqln.queries import Query, Schema
 
 users = Schema().users
 
@@ -107,7 +127,7 @@ query = Query.update(users).values(
 ### DELETE Queries
 
 ```python
-from sqln.queries import Query
+from sqln.queries import Query, Schema
 
 users = Schema().users
 
@@ -141,7 +161,7 @@ sql, params = query.to_sql()
 ### DROP TABLE
 
 ```python
-from sqln.queries import Query
+from sqln.queries import Query, Schema
 
 users = Schema().users
 
@@ -159,40 +179,37 @@ SQLN provides a simple ORM-like layer for working with database records using Py
 Models are defined using Python dataclasses with special annotations:
 
 ```python
-from dataclasses import dataclass
-from typing import Annotated
-import datetime as dt
-from sqln.models import Index, Model, IntField, TextField, DateTimeField, BooleanField
+import dataclasses as dt
+import typing as t
+from datetime import datetime
 
-@dataclass(kw_only=True)
-class User(Model):
-    id: Annotated[int | None, {"primary": True}] = None
+from sqln.models import BooleanField, Index, TextField
+
+@dt.dataclass(kw_only=True)
+class User:
+    id: t.Annotated[int | None, {"primary": True}] = None
     name: TextField
     email: TextField
     active: BooleanField = True
-    created_at: DateTimeField = None
-    
+    created_at: datetime | None = None
+
     class SqlMeta:
-        name = "users"           # Table name
-        schema = "public"        # Database schema
-        
-        # Define indexes
-        indexes = [
-            Index(("name",), unique=True),
-            Index(("email",), method="hash")
-        ]
+        table = "users"
+        indexes = [Index(("name",), unique=True)]
 ```
 
 ### Model Fields
 
 SQLN provides typed field annotations:
 
-- `AutoIdField`: Auto-incrementing integer primary key
+- `AutoIdField`: Integer field alias (mark primary keys explicitly with `{"primary": True}`)
 - `IntField`, `SmallIntField`, `BigIntField`: Integer fields
 - `FloatField`: Floating point numbers
 - `BooleanField`: Boolean values
 - `TextField`: Text strings
 - `DateTimeField`, `DateField`, `TimeField`: Date/time fields
+
+`SqlMeta.table` sets the database table name. For session CRUD, leave `SqlMeta.schema` unset: session methods currently use unqualified table names.
 
 ### Generating Tables
 
@@ -210,33 +227,36 @@ for query in queries:
 
 ### Using Sessions
 
-Work with model instances through sessions:
+Work with model instances through a client session, using the `User` dataclass above and a fresh SQLite database:
 
 ```python
-from sqln.models import Session
+import asyncio
+import pathlib as pl
+import tempfile
 
-# Create a session with your database connection
-session = Session(connection)
+from sqln import create_client
+from sqln.models import generate_tables
+from sqln.queries import Query, Schema
 
-# Create a new record
-user = User(name="John Doe", email="john@example.com")
-user = await session.add(user)  # Saves to database
+async def main() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        client = await create_client("sqlite", str(pl.Path(directory) / "users.db"))
+        try:
+            for ddl in generate_tables(User):
+                await client.execute(ddl)
+            async with client.session() as session:
+                saved = await session.add(User(name="John Doe", email="john@example.com"))
+                user = await session.get(User, saved.id)
+                user.email = "newemail@example.com"
+                await session.update(user)
+                table = Schema().users
+                users = await session.all(User, Query.select(table).where(table.active == True))
+                assert users[0].email == "newemail@example.com"
+                await session.delete(user)
+        finally:
+            await client.close()
 
-# Retrieve a record by primary key
-user = await session.get(User, 1)
-
-# Update a record
-user.email = "newemail@example.com"
-await session.update(user)
-
-# Delete a record
-await session.delete(user)
-
-# Query with custom filters
-from sqln.queries import Query, Table
-table = Table("users", "id,name,email,active")
-query = Query.select(table).where(table.active == True)
-users = await session.all(User, query)
+asyncio.run(main())
 ```
 
 ## Working with Different SQL Dialects
@@ -244,7 +264,7 @@ users = await session.all(User, query)
 SQLN supports different SQL dialects through the `DialectContext`:
 
 ```python
-from sqln.queries import Query, DialectContext, DialectType, ParamsStyle
+from sqln.queries import Query, Schema, DialectContext, DialectType, ParamsStyle
 
 users = Schema().users
 
@@ -418,11 +438,18 @@ Details worth knowing:
 
 ## Testing
 
-SQLN includes comprehensive tests to ensure correctness:
+Use `uv` from the repository root. Tests use SQLite by default; PostgreSQL needs a running server and a disposable test database because tests create and drop tables.
 
 ```bash
-pytest tests/
+uv run pytest                         # SQLite
+PSQL_TEST_URL=postgresql://user:password@localhost/test_db uv run pytest --db=all
+uv run ruff check src/sqln tests
+uv run ruff format --check src/sqln tests
+uv run mypy src/sqln tests
 ```
+
+`SQLITE_TEST_URL` can override the default temporary SQLite database path. See
+`SKILL.md` for runnable SQLN examples and a contributor/LLM navigation and verification guide.
 
 ## Contributing
 

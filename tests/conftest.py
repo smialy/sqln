@@ -83,9 +83,8 @@ async def on_data(engine: t.Any, P: t.Callable[[int], str]) -> t.AsyncGenerator[
 
 @pytest.fixture()
 async def connection(engine: t.Any, P: t.Callable[[int], str]) -> t.AsyncGenerator[t.Any, None]:
-    async with on_data(engine, P):
-        async with engine.acquire() as conn:
-            yield conn
+    async with on_data(engine, P), engine.acquire() as conn:
+        yield conn
 
 
 @pytest.fixture()

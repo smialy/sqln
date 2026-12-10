@@ -22,7 +22,6 @@ from ..errors import (
 from ..queries.ctx import DialectContext
 from ..queries.enums import DialectType, ParamsStyle
 
-
 DSN_PREFIXES = ("psql://", "postgres://", "postgresql://")
 
 
@@ -170,6 +169,14 @@ class PsqlConnection(IConnection):
         timeout = self._timeout if timeout is None else timeout
         try:
             await self._connection.execute(sql_str, *args_list, timeout=timeout)
+        except Exception as ex:
+            _handle_exception(ex)
+
+    async def execute_script(self, sql: str, *, timeout: float | None = None) -> None:
+        """Run a parameterless SQL script via asyncpg's simple-query protocol."""
+        timeout = self._timeout if timeout is None else timeout
+        try:
+            await self._connection.execute(sql, timeout=timeout)
         except Exception as ex:
             _handle_exception(ex)
 

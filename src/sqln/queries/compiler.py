@@ -121,7 +121,7 @@ class _StateContext:
     Avoids the ``@contextmanager`` generator overhead in the hot path.
     """
 
-    __slots__ = ("_visitor", "_name")
+    __slots__ = ("_name", "_visitor")
 
     def __init__(self, visitor: "BufferNodeVisitor", name: str) -> None:
         self._visitor = visitor

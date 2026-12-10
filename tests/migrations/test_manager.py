@@ -1,9 +1,10 @@
 import typing as t
 import uuid
-
-import pytest
 from pathlib import Path
 
+import pytest
+
+from sqln import errors
 from sqln.migrations.graph import DependencyError
 from sqln.migrations.manager import MigrationManager
 
@@ -158,7 +159,7 @@ async def test_upgrade_group_filter(
             (core_group, "0002"),
         ]
         # app_table must not exist yet
-        with pytest.raises(Exception):
+        with pytest.raises(errors.OperationalError):
             await conn.fetch_all(f"SELECT * FROM app_table_{core_group.removeprefix('core_')}")
 
 
@@ -211,7 +212,7 @@ async def test_downgrade_full_and_partial(
             (core_group, "0002"),
         ]
         # 'flag' column gone, table itself still there
-        with pytest.raises(Exception):
+        with pytest.raises(errors.OperationalError):
             await conn.fetch_all(f"SELECT flag FROM app_table_{suffix}")
         assert len(await conn.fetch_all(f"SELECT name FROM app_table_{suffix}")) == 0
 
@@ -225,7 +226,7 @@ async def test_downgrade_full_and_partial(
         )
         assert [(r["group_name"], r["version"]) for r in rows] == []
         # core@0002 DOWN removed the row; core@0001 DOWN dropped mock_table
-        with pytest.raises(Exception):
+        with pytest.raises(errors.OperationalError):
             await conn.fetch_all(f"SELECT * FROM mock_{suffix}")
 
 
@@ -233,7 +234,7 @@ async def test_downgrade_full_and_partial(
 async def test_downgrade_blocked_by_dependent(
     engine: t.Any, tmp_registry_two_groups: dict[str, Path], dbs: str, P: t.Callable[[int], str]
 ) -> None:
-    core_group, app_group = tmp_registry_two_groups.keys()
+    core_group, _ = tmp_registry_two_groups.keys()
     manager = MigrationManager(engine, engine_name=dbs)
     for group, path in tmp_registry_two_groups.items():
         manager.add_migration_path(group, path)

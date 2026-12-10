@@ -1,4 +1,5 @@
 import typing as t
+
 import pytest
 
 from sqln.migrations.graph import DependencyError, resolve_dag

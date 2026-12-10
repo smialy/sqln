@@ -74,44 +74,43 @@ class MigrationManager:
         On Postgres each migration commits independently and the session
         advisory lock is always released.
         """
-        async with self.engine.acquire() as conn:
-            async with migration_lock(conn, self.engine_name):
-                # 1. Ensure tracking table exists
-                await self._ensure_migrations_table(conn)
+        async with self.engine.acquire() as conn, migration_lock(conn, self.engine_name):
+            # 1. Ensure tracking table exists
+            await self._ensure_migrations_table(conn)
 
-                # 2. Discover migrations and sort them topologically
-                migrations = discover_migrations(self._registry)
-                plan = resolve_dag(migrations)
+            # 2. Discover migrations and sort them topologically
+            migrations = discover_migrations(self._registry)
+            plan = resolve_dag(migrations)
 
-                # 3. Fetch applied migrations
-                rows = await conn.fetch_all(Query.select(_TRACKING.group_name, _TRACKING.version))
-                applied = {(row["group_name"], row["version"]): True for row in rows}
+            # 3. Fetch applied migrations
+            rows = await conn.fetch_all(Query.select(_TRACKING.group_name, _TRACKING.version))
+            applied = {(row["group_name"], row["version"]): True for row in rows}
 
-                # 4. Validate then execute pending migrations. Dependency
-                # checks run before anything executes so a group-filtered run
-                # never leaves per-migration commits (Postgres) behind.
-                pending = [
-                    m
-                    for m in plan
-                    if (group is None or m.group_name == group) and m.identity not in applied
-                ]
-                for migration in pending:
-                    for dep in migration.depends_on:
-                        if dep not in applied and dep not in {m.identity for m in pending}:
-                            raise DependencyError(
-                                f"Migration {migration.identity} depends on {dep}, "
-                                "which is not applied. Run 'upgrade' for its group first."
-                            )
-
-                for migration in pending:
-                    async with conn.transaction():
-                        await migration.up_func(conn)
-                        await conn.execute(
-                            Query.insert(_TRACKING).values(
-                                group_name=migration.group_name, version=migration.version
-                            )
+            # 4. Validate then execute pending migrations. Dependency
+            # checks run before anything executes so a group-filtered run
+            # never leaves per-migration commits (Postgres) behind.
+            pending = [
+                m
+                for m in plan
+                if (group is None or m.group_name == group) and m.identity not in applied
+            ]
+            for migration in pending:
+                for dep in migration.depends_on:
+                    if dep not in applied and dep not in {m.identity for m in pending}:
+                        raise DependencyError(
+                            f"Migration {migration.identity} depends on {dep}, "
+                            "which is not applied. Run 'upgrade' for its group first."
                         )
-                        applied[migration.identity] = True
+
+            for migration in pending:
+                async with conn.transaction():
+                    await migration.up_func(conn)
+                    await conn.execute(
+                        Query.insert(_TRACKING).values(
+                            group_name=migration.group_name, version=migration.version
+                        )
+                    )
+                    applied[migration.identity] = True
 
     async def downgrade(self, group: str, to_version: str | None = None) -> None:
         """
@@ -138,44 +137,43 @@ class MigrationManager:
                     f"Known versions: {sorted(known)}"
                 )
 
-        async with self.engine.acquire() as conn:
-            async with migration_lock(conn, self.engine_name):
-                rows = await conn.fetch_all(Query.select(_TRACKING.group_name, _TRACKING.version))
-                applied = {(row["group_name"], row["version"]): True for row in rows}
+        async with self.engine.acquire() as conn, migration_lock(conn, self.engine_name):
+            rows = await conn.fetch_all(Query.select(_TRACKING.group_name, _TRACKING.version))
+            applied = {(row["group_name"], row["version"]): True for row in rows}
 
-                # Full DAG, then walk it backwards: dependents always come
-                # before their dependencies in the reverse order.
-                migrations = discover_migrations(self._registry)
-                plan = list(reversed(resolve_dag(migrations)))
+            # Full DAG, then walk it backwards: dependents always come
+            # before their dependencies in the reverse order.
+            migrations = discover_migrations(self._registry)
+            plan = list(reversed(resolve_dag(migrations)))
 
-                targets = [
-                    m
-                    for m in plan
-                    if m.group_name == group
-                    and m.identity in applied
-                    and (to_version is None or m.version > to_version)
-                ]
-                target_ids = {m.identity for m in targets}
-                kept: dict[tuple[str, str], bool] = {
-                    k: v for k, v in applied.items() if k not in target_ids
-                }
+            targets = [
+                m
+                for m in plan
+                if m.group_name == group
+                and m.identity in applied
+                and (to_version is None or m.version > to_version)
+            ]
+            target_ids = {m.identity for m in targets}
+            kept: dict[tuple[str, str], bool] = {
+                k: v for k, v in applied.items() if k not in target_ids
+            }
 
-                for migration in targets:
-                    for other, _ in kept.items():
-                        other_def = self._find(migrations, other)
-                        if other_def is not None and migration.identity in other_def.depends_on:
-                            raise DependencyError(
-                                f"Cannot revert {migration.identity}: applied migration "
-                                f"{other_def.identity} depends on it"
-                            )
-                    async with conn.transaction():
-                        await migration.down_func(conn)
-                        await conn.execute(
-                            Query.delete(_TRACKING).where(
-                                (_TRACKING.group_name == migration.group_name)
-                                & (_TRACKING.version == migration.version)
-                            )
+            for migration in targets:
+                for other in kept:
+                    other_def = self._find(migrations, other)
+                    if other_def is not None and migration.identity in other_def.depends_on:
+                        raise DependencyError(
+                            f"Cannot revert {migration.identity}: applied migration "
+                            f"{other_def.identity} depends on it"
                         )
+                async with conn.transaction():
+                    await migration.down_func(conn)
+                    await conn.execute(
+                        Query.delete(_TRACKING).where(
+                            (_TRACKING.group_name == migration.group_name)
+                            & (_TRACKING.version == migration.version)
+                        )
+                    )
 
     @staticmethod
     def _find(migrations: list[MigrationDef], identity: tuple[str, str]) -> MigrationDef | None:
